@@ -93,6 +93,7 @@ final class PanelModel {
         }
         // Katalogi zawsze na górze
         visibleCache = sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
+        revision &+= 1
     }
 
     var visibleItems: [FileItem] { visibleCache }
@@ -113,7 +114,6 @@ final class PanelModel {
     private func setItems(_ newItems: [FileItem]) {
         items = newItems
         rebuildVisible()
-        revision &+= 1
         selection = selection.filter { id in items.contains { $0.id == id } }
     }
 
@@ -433,7 +433,7 @@ final class AppState {
             // Przenoszenie katalogu do samego siebie lub do własnego podkatalogu jest niemożliwe.
             if move, src.id == dst.id,
                item.path == targetDirectory
-                   || (item.isDirectory && targetDirectory.hasPrefix(item.path.hasSuffix("/") ? item.path + "/" : item.path + "/")) {
+                   || (item.isDirectory && targetDirectory.hasPrefix(item.path.hasSuffix("/") ? item.path : item.path + "/")) {
                 continue
             }
             // Kopiowanie pliku do katalogu, w którym on już leży, nic nie daje.

@@ -66,6 +66,10 @@ struct PanelView: View {
             side: side,
             app: app,
             isActive: isActive,
+            revision: panel.revision,
+            selection: panel.selection,
+            sortColumn: panel.sortColumn,
+            sortAscending: panel.sortAscending,
             onRename: { renameTarget = $0 },
             onPermissions: { permissionTargets = $0 },
             onPattern: { add in

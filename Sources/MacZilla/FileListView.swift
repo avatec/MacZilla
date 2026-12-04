@@ -36,7 +36,7 @@ private final class RowDragItem: NSObject, NSPasteboardWriting {
             return try? JSONEncoder().encode(payload)
         }
         if writeFileURL, type == .fileURL {
-            return payload.item.path
+            return URL(fileURLWithPath: payload.item.path).absoluteString
         }
         return nil
     }
@@ -45,16 +45,9 @@ private final class RowDragItem: NSObject, NSPasteboardWriting {
 final class FileTableView: NSTableView {
     var onKey: ((NSEvent) -> Bool)?
     var menuBuilder: ((Int) -> NSMenu?)?
-    var onParentClick: (() -> Void)?
     var onActivate: (() -> Void)?
 
     override func mouseDown(with event: NSEvent) {
-        let row = row(at: convert(event.locationInWindow, from: superview))
-        if row == 0, let onParentClick {
-            onActivate?()
-            onParentClick()
-            return
-        }
         // Nadpisanie zmusza AppKit do ścieżki tracking-loop (działa też
         // w macOS 27), a super jest wołany najpierw, żeby zaznaczanie
         // działało jak zwykle.
@@ -68,7 +61,7 @@ final class FileTableView: NSTableView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let row = row(at: convert(event.locationInWindow, from: superview))
+        let row = row(at: convert(event.locationInWindow, from: nil))
         return menuBuilder?(row)
     }
 }
@@ -80,6 +73,10 @@ struct FileListView: NSViewRepresentable {
     let side: PanelSide
     let app: AppState
     let isActive: Bool
+    let revision: Int
+    let selection: Set<FileItem.ID>
+    let sortColumn: String
+    let sortAscending: Bool
     let onRename: (FileItem) -> Void
     let onPermissions: ([FileItem]) -> Void
     let onPattern: (Bool) -> Void
@@ -92,16 +89,19 @@ struct FileListView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
-        scrollView.horizontalScroller = .none
+        scrollView.hasHorizontalScroller = false
 
         let table = FileTableView()
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
+        table.target = context.coordinator
+        table.doubleAction = #selector(FileListCoordinator.doubleClickAction(_:))
         table.allowsMultipleSelection = true
         table.usesAlternatingRowBackgroundColors = true
         table.rowHeight = 24
         table.intercellSpacing = NSSize(width: 8, height: 2)
-        table.selectionHighlightStyle = .none
+        table.selectionHighlightStyle = .regular
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.registerForDraggedTypes([.fileURL, maczillaDragType])
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask([.copy], forLocal: false)
@@ -112,26 +112,26 @@ struct FileListView: NSViewRepresentable {
         table.menuBuilder = { [weak coordinator = context.coordinator] row in
             coordinator?.makeMenu(forRow: row)
         }
-        table.onParentClick = { [weak coordinator = context.coordinator] in
-            coordinator?.goUp()
-        }
         table.onActivate = { [weak coordinator = context.coordinator] in
             coordinator?.activate()
         }
 
-        let columns: [(id: String, title: String, width: CGFloat, minWidth: CGFloat)] = [
-            ("name", "Nazwa", 260, 140),
-            ("size", "Rozmiar", 90, 60),
-            ("date", "Zmodyfikowano", 160, 110),
-            ("permissions", "Uprawnienia", 95, 70),
+        let columns: [(id: String, title: String, width: CGFloat, minWidth: CGFloat, maxWidth: CGFloat)] = [
+            ("name", "Nazwa", 240, 140, 4000),
+            ("size", "Rozmiar", 85, 60, 250),
+            ("date", "Zmodyfikowano", 150, 100, 300),
+            ("permissions", "Uprawnienia", 80, 55, 160),
         ]
         for spec in columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
             column.title = spec.title
             column.width = spec.width
             column.minWidth = spec.minWidth
-            column.maxWidth = spec.id == "name" ? 4000 : 500
-            column.resizingMask = [.userResizingMask]
+            column.maxWidth = spec.maxWidth
+            column.resizingMask = spec.id == "name" ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
+            if spec.id == "size" {
+                column.headerCell.alignment = .right
+            }
             table.addTableColumn(column)
         }
         table.headerView = NSTableHeaderView()
@@ -152,16 +152,20 @@ struct FileListView: NSViewRepresentable {
         coordinator.onPattern = onPattern
 
         coordinator.syncTitles(table)
-        if coordinator.revision != panel.revision {
-            coordinator.revision = panel.revision
+        if coordinator.revision != revision {
+            coordinator.revision = revision
             table.reloadData()
-            coordinator.syncSelection()
         }
         coordinator.syncSelection()
 
         if isActive, !coordinator.wasActive {
             coordinator.wasActive = true
-            DispatchQueue.main.async { table.window?.makeFirstResponder(table) }
+            DispatchQueue.main.async {
+                if let window = table.window, window.firstResponder !== table,
+                   !(window.firstResponder is NSTextView) {
+                    window.makeFirstResponder(table)
+                }
+            }
         } else if !isActive {
             coordinator.wasActive = false
         }
@@ -184,6 +188,11 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     var revision = -1
     var wasActive = false
 
+    private static let nameCellID = NSUserInterfaceItemIdentifier("nameCell")
+    private static let sizeCellID = NSUserInterfaceItemIdentifier("sizeCell")
+    private static let dateCellID = NSUserInterfaceItemIdentifier("dateCell")
+    private static let permissionsCellID = NSUserInterfaceItemIdentifier("permissionsCell")
+
     init(panel: PanelModel, side: PanelSide, app: AppState) {
         self.panel = panel
         self.side = side
@@ -194,6 +203,9 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     var otherPanel: PanelModel { side == .left ? app.right : app.left }
+
+    private var hasParentRow: Bool { panel.parentItem != nil }
+    private func isParentRow(_ row: Int) -> Bool { hasParentRow && row == 0 }
 
     func attach(_ table: NSTableView) {
         self.table = table
@@ -206,66 +218,148 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         panel.tableItems.count
     }
 
-    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
-        guard let tableColumn, row >= 0, row < panel.tableItems.count else { return nil }
-        let item = panel.tableItems[row]
-        switch tableColumn.identifier.rawValue {
-        case "name":
-            return item.name
-        case "size":
-            return item.size ?? -1
-        case "date":
-            return item.modified ?? .distantPast
-        case "permissions":
-            return item.permissions ?? 0
-        default:
-            return nil
-        }
-    }
-
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, row >= 0, row < panel.tableItems.count else { return nil }
         let item = panel.tableItems[row]
+        let isParent = isParentRow(row)
+
         switch tableColumn.identifier.rawValue {
         case "name":
-            let cell = NSTableCellView()
+            let cell = makeNameCell(in: tableView)
             cell.imageView?.image = FileIcons.icon(for: item)
             cell.textField?.stringValue = item.name
-            cell.textField?.lineBreakMode = .byClipping
             return cell
         case "size":
-            let cell = NSTableCellView()
-            if item.isDirectory {
+            let cell = makeTextCell(
+                in: tableView,
+                identifier: Self.sizeCellID,
+                alignment: .right,
+                font: .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+                color: .secondaryLabelColor
+            )
+            if isParent {
                 cell.textField?.stringValue = ""
+            } else if item.isDirectory {
+                cell.textField?.stringValue = "—"
             } else if let size = item.size {
                 cell.textField?.stringValue = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
             } else {
                 cell.textField?.stringValue = "—"
             }
-            cell.textField?.alignment = .right
             return cell
         case "date":
-            let cell = NSTableCellView()
-            cell.textField?.stringValue = item.modified?.formatted(date: .abbreviated, time: .shortened) ?? "—"
+            let cell = makeTextCell(
+                in: tableView,
+                identifier: Self.dateCellID,
+                alignment: .left,
+                font: .systemFont(ofSize: NSFont.systemFontSize),
+                color: .secondaryLabelColor
+            )
+            cell.textField?.stringValue = isParent ? "" : (item.modified?.formatted(date: .abbreviated, time: .shortened) ?? "—")
             return cell
         default:
-            let cell = NSTableCellView()
+            let cell = makeTextCell(
+                in: tableView,
+                identifier: Self.permissionsCellID,
+                alignment: .left,
+                font: .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+                color: .secondaryLabelColor
+            )
             cell.textField?.stringValue = item.permissions.map { String($0, radix: 8) } ?? ""
             return cell
         }
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        row > 0
+    private func makeNameCell(in tableView: NSTableView) -> NSTableCellView {
+        if let existing = tableView.makeView(withIdentifier: Self.nameCellID, owner: self) as? NSTableCellView {
+            return existing
+        }
+        let cell = NSTableCellView()
+        cell.identifier = Self.nameCellID
+
+        let imageView = NSImageView()
+        imageView.imageScaling = .scaleProportionallyDown
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+
+        let textField = NSTextField(labelWithString: "")
+        textField.font = .systemFont(ofSize: NSFont.systemFontSize)
+        textField.textColor = .labelColor
+        textField.lineBreakMode = .byTruncatingTail
+        textField.usesSingleLineMode = true
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        cell.addSubview(imageView)
+        cell.addSubview(textField)
+        cell.imageView = imageView
+        cell.textField = textField
+
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            imageView.widthAnchor.constraint(equalToConstant: 16),
+            imageView.heightAnchor.constraint(equalToConstant: 16),
+
+            textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 6),
+            textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 
-    // MARK: - Zaznaczenie
+    private func makeTextCell(
+        in tableView: NSTableView,
+        identifier: NSUserInterfaceItemIdentifier,
+        alignment: NSTextAlignment,
+        font: NSFont,
+        color: NSColor
+    ) -> NSTableCellView {
+        if let existing = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            return existing
+        }
+        let cell = NSTableCellView()
+        cell.identifier = identifier
+
+        let textField = NSTextField(labelWithString: "")
+        textField.font = font
+        textField.textColor = color
+        textField.alignment = alignment
+        textField.lineBreakMode = .byTruncatingTail
+        textField.usesSingleLineMode = true
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        cell.addSubview(textField)
+        cell.textField = textField
+
+        NSLayoutConstraint.activate([
+            textField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+
+    // MARK: - Akcje wierszy i zaznaczenie
+
+    @objc func doubleClickAction(_ sender: NSTableView) {
+        let row = sender.clickedRow
+        guard row >= 0, row < panel.tableItems.count else { return }
+        app.active = side
+        if isParentRow(row) {
+            goUp()
+            return
+        }
+        let item = panel.tableItems[row]
+        Task { await app.open(item, in: panel) }
+    }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard let table = notification.object as? NSTableView, !isApplyingSelection else { return }
+        let items = panel.tableItems
         let selected = Set(table.selectedRowIndexes.compactMap { row -> FileItem.ID? in
-            guard row > 0, Int(row) < panel.tableItems.count else { return nil }
-            return panel.tableItems[Int(row)].id
+            guard row >= 0, row < items.count else { return nil }
+            return items[row].id
         })
         if panel.selection != selected {
             panel.selection = selected
@@ -274,19 +368,22 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
 
     func syncSelection() {
         guard let table else { return }
+        let items = panel.tableItems
         let current = Set(table.selectedRowIndexes.compactMap { row -> FileItem.ID? in
-            guard row > 0, Int(row) < panel.tableItems.count else { return nil }
-            return panel.tableItems[Int(row)].id
+            guard row >= 0, row < items.count else { return nil }
+            return items[row].id
         })
-        let desired = Set(panel.selection)
+        let desired = panel.selection
         guard current != desired else { return }
         isApplyingSelection = true
-        let rows = IndexSet(panel.selection.compactMap { id in
-            guard let row = panel.tableItems.firstIndex(where: { $0.id == id }), row > 0 else { return nil }
-            return row
+        let rows = IndexSet(desired.compactMap { id in
+            items.firstIndex(where: { $0.id == id })
         })
         table.selectRowIndexes(rows, byExtendingSelection: false)
         isApplyingSelection = false
+        if !panel.quickText.isEmpty, let first = rows.first {
+            table.scrollRowToVisible(first)
+        }
     }
 
     // MARK: - Sortowanie nagłówkami
@@ -314,6 +411,7 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
             panel.sortColumn = id
             panel.sortAscending = true
         }
+        revision = panel.revision
         syncTitles(tableView)
         tableView.reloadData()
         syncSelection()
@@ -322,13 +420,20 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     // MARK: - Menu kontekstowe
 
     func makeMenu(forRow row: Int) -> NSMenu? {
-        if row > 0, row < panel.tableItems.count {
+        app.active = side
+        if row >= 0, !isParentRow(row), row < panel.tableItems.count {
             let item = panel.tableItems[row]
-            contextItem = item
-            contextItems = [item]
+            if panel.selection.contains(item.id) {
+                let selected = panel.selectedItems
+                contextItem = selected.count == 1 ? selected.first : nil
+                contextItems = selected
+            } else {
+                contextItem = item
+                contextItems = [item]
+            }
         } else {
             contextItem = nil
-            contextItems = panel.selectedItems
+            contextItems = []
         }
 
         let menu = NSMenu()
@@ -442,20 +547,38 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     // MARK: - Klawiatura
 
     func handleKey(_ event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command) {
-            if event.keyCode == 0 { // Cmd+A
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if mods == .command {
+            if event.charactersIgnoringModifiers?.lowercased() == "a" {
                 panel.selectAll()
                 syncSelection()
                 return true
             }
             return false
         }
+        guard mods.isEmpty else { return false }
+
         if event.keyCode == 53 { // Escape
-            panel.cancelQuickSearch()
-            return true
+            if !panel.quickText.isEmpty {
+                panel.cancelQuickSearch()
+                return true
+            }
+            return false
         }
+        if event.keyCode == 36 || event.keyCode == 76 { // Return / Numpad Enter
+            if panel.selection.count == 1, let id = panel.selection.first, let item = panel.tableItem(id: id) {
+                Task { await app.open(item, in: panel) }
+                return true
+            }
+            return false
+        }
+
         guard let chars = event.characters, chars.count == 1,
-              !event.modifierFlags.contains(.control) else { return false }
+              let scalar = chars.unicodeScalars.first,
+              !CharacterSet.controlCharacters.contains(scalar),
+              !(0xF700...0xF8FF).contains(scalar.value) else {
+            return false
+        }
         if chars == "+" || chars == "-" {
             onPattern(chars == "+")
             return true
@@ -471,7 +594,7 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     // Zwracamy osobny writer dla każdego wiersza selekcji; pasteboard
     // powstaje z ich połączenia.
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard row > 0, row < panel.tableItems.count else { return nil }
+        guard row >= 0, !isParentRow(row), row < panel.tableItems.count else { return nil }
         let item = panel.tableItems[row]
         let payload = DragItemPayload(item: item,
                                       sourcePath: panel.path,
@@ -487,12 +610,17 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         let hasFiles = pasteboard.types?.contains(.fileURL) == true
         guard payloads != nil || hasFiles else { return [] }
 
-        let target = targetDirectory(for: row)
+        let target = targetDirectory(for: row, dropOperation: dropOperation)
+        if target == panel.path {
+            tableView.setDropRow(-1, dropOperation: .on)
+        }
+
         if payloads == nil {
             let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [NSURL] ?? []
             let alreadyInside = !urls.isEmpty && urls.allSatisfy { url in
                 guard let path = url.path else { return true }
-                return path == target || path.hasPrefix(target.hasSuffix("/") ? target + "/" : target + "/")
+                let prefix = target.hasSuffix("/") ? target : target + "/"
+                return path == target || path.hasPrefix(prefix)
             }
             if alreadyInside { return [] }
         }
@@ -501,7 +629,8 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
             let samePanel = first.sourceSide == (side == .left ? 0 : 1)
             if samePanel, target == first.sourcePath { return [] }
             if payloads.contains(where: { payload in
-                payload.item.path == target || target.hasPrefix(payload.item.path.hasSuffix("/") ? payload.item.path + "/" : payload.item.path + "/")
+                let prefix = payload.item.path.hasSuffix("/") ? payload.item.path : payload.item.path + "/"
+                return payload.item.path == target || target.hasPrefix(prefix)
             }) {
                 return []
             }
@@ -514,7 +643,7 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
         let pasteboard = info.draggingPasteboard
-        let target = targetDirectory(for: row)
+        let target = targetDirectory(for: row, dropOperation: dropOperation)
 
         if let payloads = readPayloads(pasteboard) {
             let first = payloads[0]
@@ -555,8 +684,8 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         return payloads.isEmpty ? nil : payloads
     }
 
-    private func targetDirectory(for row: Int) -> String {
-        if row > 0, row < panel.tableItems.count, panel.tableItems[row].isDirectory {
+    private func targetDirectory(for row: Int, dropOperation: NSTableView.DropOperation) -> String {
+        if dropOperation == .on, row >= 0, row < panel.tableItems.count, panel.tableItems[row].isDirectory {
             return panel.tableItems[row].path
         }
         return panel.path
