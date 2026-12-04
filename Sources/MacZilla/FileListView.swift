@@ -467,8 +467,9 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
             menu.addItem(withTitle: "Przenieś do kosza", action: #selector(deleteAction), keyEquivalent: "")
         }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Nowy folder…", action: #selector(newFolderAction), keyEquivalent: "")
-        menu.addItem(withTitle: "Odśwież", action: #selector(refreshAction), keyEquivalent: "")
+        menu.addItem(withTitle: Loc.tr("Nowy plik…"), action: #selector(newFileAction), keyEquivalent: "")
+        menu.addItem(withTitle: Loc.tr("Nowy folder…"), action: #selector(newFolderAction), keyEquivalent: "")
+        menu.addItem(withTitle: Loc.tr("Odśwież"), action: #selector(refreshAction), keyEquivalent: "")
 
         for item in menu.items {
             item.target = self
@@ -525,6 +526,11 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         let items = contextItems.isEmpty ? panel.selectedItems : contextItems
         guard !items.isEmpty else { return }
         Task { await app.delete(items, from: panel) }
+    }
+
+    @objc private func newFileAction() {
+        app.active = side
+        app.showNewFile = true
     }
 
     @objc private func newFolderAction() {

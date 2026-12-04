@@ -14,6 +14,9 @@
 "Nadpisz wszystko" = "Replace All";
 "Nadpisz tylko nowsze" = "Replace Newer Files Only";
 "Błąd" = "Error";
+"Nowy plik" = "New File";
+"Nowy plik…" = "New File…";
+"Nieprawidłowa nazwa pliku." = "Invalid file name.";
 "Nowy folder" = "New Folder";
 "Nazwa" = "Name";
 "Utwórz" = "Create";

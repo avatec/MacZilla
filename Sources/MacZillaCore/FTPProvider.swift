@@ -127,6 +127,9 @@ public final class FTPProvider: FileProvider, @unchecked Sendable {
     }
 
     public func write(_ path: String, from data: AsyncThrowingStream<Data, Error>, options: WriteOptions) async throws {
+        if !options.overwrite && options.offset == 0 {
+            if (try? await stat(path)) != nil { throw FileProviderError.alreadyExists(path) }
+        }
         await uploadGate.acquire()
         var s: FTPSession?
         do {

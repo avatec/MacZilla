@@ -37,4 +37,23 @@ import Testing
         try await p.delete(root)
         await #expect(throws: FileProviderError.notFound(root)) { _ = try await p.stat(root) }
     }
+
+    @Test func createFile() async throws {
+        let root = NSTemporaryDirectory() + "mz-create-\(UUID().uuidString)"
+        let p = LocalProvider()
+        try await p.makeDirectory(root)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+
+        let filePath = PathUtil.join(root, "nowy.txt")
+        try await p.createFile(filePath)
+
+        let item = try await p.stat(filePath)
+        #expect(item.name == "nowy.txt")
+        #expect(item.kind == .file)
+        #expect(item.size == 0)
+
+        await #expect(throws: FileProviderError.alreadyExists(filePath)) {
+            try await p.createFile(filePath)
+        }
+    }
 }

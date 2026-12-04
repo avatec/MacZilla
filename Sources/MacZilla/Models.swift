@@ -276,6 +276,7 @@ final class AppState {
     var active: PanelSide = .left
     var alert: String?
     var busy = false
+    var showNewFile = false
     var showNewFolder = false
     let siteStore = SiteStore()
     let keychain = KeychainStore()
@@ -579,6 +580,32 @@ final class AppState {
         }
         await panel.reload()
         if panel !== otherPanel { await otherPanel.reload() }
+    }
+
+    func makeFile(named name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard !trimmed.contains("/"), trimmed != ".", trimmed != ".." else {
+            alert = Loc.tr("Nieprawidłowa nazwa pliku.")
+            return
+        }
+        let panel = activePanel
+        let target = PathUtil.join(panel.path, trimmed)
+        busy = panel.provider.id != "local"
+        defer { busy = false }
+        do {
+            try await panel.provider.createFile(target)
+            await panel.reload()
+            if panel.provider.id == otherPanel.provider.id, panel.path == otherPanel.path {
+                await otherPanel.reload()
+            }
+            if panel.visibleItems.contains(where: { $0.path == target }) {
+                panel.selection = [target]
+            }
+        } catch {
+            alert = error.localizedDescription
+            await panel.reload()
+        }
     }
 
     func makeDirectory(named name: String) async {

@@ -93,6 +93,11 @@ public extension FileProvider {
     func setPermissions(_ path: String, mode: UInt16) async throws {
         throw FileProviderError.unsupported("Zmiana uprawnień")
     }
+
+    func createFile(_ path: String) async throws {
+        let empty = AsyncThrowingStream<Data, Error> { $0.finish() }
+        try await write(path, from: empty, options: WriteOptions(overwrite: false))
+    }
 }
 
 public enum PathUtil {

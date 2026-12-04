@@ -5,6 +5,7 @@ import MacZillaCore
 struct ContentView: View {
     @Environment(AppState.self) private var app
     @FocusState private var focus: PanelSide?
+    @State private var fileName = ""
     @State private var folderName = ""
 
     var body: some View {
@@ -30,6 +31,14 @@ struct ContentView: View {
         .alert("Błąd", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             Button("OK") { app.alert = nil }
         } message: { Text(app.alert ?? "") }
+        .alert("Nowy plik", isPresented: $app.showNewFile) {
+            TextField("Nazwa", text: $fileName)
+            Button("Anuluj", role: .cancel) { fileName = "" }
+            Button("Utwórz") {
+                let n = fileName; fileName = ""
+                if !n.isEmpty { Task { await app.makeFile(named: n) } }
+            }
+        }
         .alert("Nowy folder", isPresented: $app.showNewFolder) {
             TextField("Nazwa", text: $folderName)
             Button("Anuluj", role: .cancel) { folderName = "" }
