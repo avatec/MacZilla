@@ -14,7 +14,7 @@ struct PanelView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            table
+            fileList
             Divider()
             statusBar
         }
@@ -60,88 +60,30 @@ struct PanelView: View {
         .padding(.vertical, 6)
     }
 
-    private var table: some View {
-        Table(panel.tableItems, selection: $panel.selection, sortOrder: $panel.sortOrder) {
-            TableColumn("Nazwa", value: \.name) { item in
-                HStack(spacing: 6) {
-                    Image(nsImage: FileIcons.icon(for: item))
-                        .resizable().frame(width: 16, height: 16)
-                    Text(item.name).lineLimit(1)
-                }
-            }
-            .width(min: 140, ideal: 240)
-            TableColumn("Rozmiar", value: \.sizeSortKey) { item in
-                Text(item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            .width(min: 60, ideal: 80)
-            TableColumn("Zmodyfikowano", value: \.dateSortKey) { item in
-                Text(item.modified.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "—")
-                    .foregroundStyle(.secondary)
-            }
-            .width(min: 100, ideal: 140)
-            TableColumn("Uprawnienia") { item in
-                Text(item.permissions.map { String($0, radix: 8) } ?? "")
-                    .foregroundStyle(.secondary).monospaced()
-            }
-            .width(min: 50, ideal: 70)
-        }
-        .focused($focus, equals: side)
-        .onKeyPress(phases: .down) { press in
-            if press.key == .escape {
-                if !panel.quickText.isEmpty { panel.cancelQuickSearch(); return .handled }
-                return .ignored
-            }
-            guard press.modifiers.isDisjoint(with: [.command, .control, .option]),
-                  !press.characters.isEmpty,
-                  press.characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
-                  !(press.characters == " " && panel.quickText.isEmpty) else { return .ignored }
-            if press.characters == "+" || press.characters == "-" {
-                patternAdd = press.characters == "+"
+    private var fileList: some View {
+        FileListView(
+            panel: panel,
+            side: side,
+            app: app,
+            isActive: isActive,
+            onRename: { renameTarget = $0 },
+            onPermissions: { permissionTargets = $0 },
+            onPattern: { add in
+                patternAdd = add
                 patternText = "*"
                 showPattern = true
-                return .handled
             }
-            panel.typeAhead(press.characters)
-            return .handled
-        }
-        .alert(patternAdd ? "Zaznacz pliki" : "Odznacz pliki", isPresented: $showPattern) {
-            TextField("Wzorzec, np. *.txt", text: $patternText)
-            Button("Anuluj", role: .cancel) {}
-            Button(patternAdd ? "Zaznacz" : "Odznacz") { panel.select(matching: patternText, add: patternAdd) }
-        }        .contextMenu(forSelectionType: FileItem.ID.self) { ids in
-            if ids.count == 1, let item = panel.items.first(where: { $0.id == ids.first }) {
-                Button("Otwórz") { Task { await app.open(item, in: panel) } }
-                if !item.isDirectory {
-                    Button("Edytuj") { Task { await app.edit(item, in: panel) } }
-                    Button("Podgląd") { app.quickLook() }
-                }
-                Button("Zmień nazwę…") { renameTarget = item }
-            }
-            if !ids.isEmpty {
-                Button("Kopiuj do drugiego panelu") { Task { await app.copySelected() } }
-                Button("Przenieś do drugiego panelu") { Task { await app.moveSelected() } }
-                if panel.provider.capabilities.contains(.permissions) {
-                    Button("Zmień uprawnienia…") {
-                        permissionTargets = panel.items.filter { ids.contains($0.id) }
-                    }
-                }
-                Divider()
-                Button("Przenieś do kosza") { Task { await app.deleteSelected() } }
-            }
-            Divider()
-            Button("Nowy folder…") { app.showNewFolder = true }
-            Button("Odśwież") { Task { await panel.refresh() } }
-        } primaryAction: { ids in
-            if let id = ids.first, let item = panel.tableItem(id: id) {
-                Task { await app.open(item, in: panel) }
-            }
-        }
+        )
         .overlay {
             if let err = panel.error {
                 ContentUnavailableView("Nie można otworzyć katalogu", systemImage: "exclamationmark.triangle",
                                        description: Text(err))
             }
+        }
+        .alert(patternAdd ? "Zaznacz pliki" : "Odznacz pliki", isPresented: $showPattern) {
+            TextField("Wzorzec, np. *.txt", text: $patternText)
+            Button("Anuluj", role: .cancel) {}
+            Button(patternAdd ? "Zaznacz" : "Odznacz") { panel.select(matching: patternText, add: patternAdd) }
         }
         .alert("Zmień nazwę", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
             TextField("Nazwa", text: $renameText)

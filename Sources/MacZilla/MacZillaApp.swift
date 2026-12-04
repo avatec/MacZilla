@@ -13,8 +13,12 @@ struct MacZillaApp: App {
     }
 
     static func showAbout() {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = info["CFBundleVersion"] as? String ?? ""
+        let versionLine = build.isEmpty ? version : "\(version) (build \(build))"
         let credits = NSMutableAttributedString(
-            string: "Autor: Grzegorz Miskiewicz\nwww.avatec.pl",
+            string: "Autor: Grzegorz Miskiewicz\nWersja: \(versionLine)\nwww.avatec.pl",
             attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor])
         let para = NSMutableParagraphStyle()
         para.alignment = .center
@@ -23,7 +27,7 @@ struct MacZillaApp: App {
         credits.addAttribute(.link, value: URL(string: "https://www.avatec.pl")!, range: link)
         NSApplication.shared.orderFrontStandardAboutPanel(options: [
             .applicationName: "MacZilla",
-            .applicationVersion: "1.0",
+            .applicationVersion: versionLine,
             .version: "",
             .credits: credits,
         ])

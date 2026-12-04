@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Foundation
 
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -73,6 +74,45 @@ final class AppSettings {
     }
 
     func applyAppearance() { NSApp?.appearance = appearance.nsAppearance }
+
+    /// Czyści uprawnienia prywatności (TCC) dla tej aplikacji.
+    /// Po resecie system powinien zapytać ponownie o dostęp do plików.
+    @MainActor
+    func resetPrivacyPermissions() async throws {
+        let bundleID = Bundle.main.bundleIdentifier ?? "pl.avatec.maczilla"
+        let result: (Int32, String) = await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = ["reset", "All", bundleID]
+            let out = Pipe()
+            let err = Pipe()
+            process.standardOutput = out
+            process.standardError = err
+            do {
+                try process.run()
+            } catch {
+                return (1, error.localizedDescription)
+            }
+            process.waitUntilExit()
+            let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (process.terminationStatus, stderr)
+        }.value
+        guard result.0 == 0 else {
+            // Brak wpisu TCC = nie ma czego resetować; to nie błąd.
+            if result.0 == 64, result.1.contains("No such bundle identifier") { return }
+            let detail = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(
+                domain: "MacZilla",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: detail.isEmpty ? "tccutil zwrócił błąd \(result.0)" : detail]
+            )
+        }
+    }
+
+    func openPrivacySettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_All") else { return }
+        NSWorkspace.shared.open(url)
+    }
 
     /// Edytor dla pliku: wyjątek dla rozszerzenia → edytor globalny → domyślna aplikacja systemu → TextEdit.
     func editorURL(for file: URL) -> URL {

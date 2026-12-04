@@ -9,6 +9,8 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(s: s)
                 .tabItem { Label("Ogólne", systemImage: "gearshape") }
+            PrivacySettings(s: s)
+                .tabItem { Label("Prywatność", systemImage: "lock.shield") }
             EditorSettings(s: s)
                 .tabItem { Label("Edytor", systemImage: "square.and.pencil") }
             TransferSettings(s: s)
@@ -101,6 +103,48 @@ private struct EditorSettings: View {
         p.directoryURL = URL(fileURLWithPath: "/Applications")
         p.allowsMultipleSelection = false
         return p.runModal() == .OK ? p.url?.path : nil
+    }
+}
+
+private struct PrivacySettings: View {
+    @Environment(AppState.self) private var app
+    @Bindable var s: AppSettings
+    @State private var isResetting = false
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section("Dostęp do plików") {
+                Text("Jeśli MacZilla nie widzi plików, system mógł zablokować dostęp. Reset czyści uprawnienia prywatności dla tej aplikacji; następnie zaakceptuj ponownie prośby o dostęp.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button(isResetting ? "Resetowanie…" : "Resetuj uprawnienia") { Task { await reset() } }
+                        .disabled(isResetting)
+                    Button("Otwórz ustawienie Prywatność") { s.openPrivacySettings() }
+                }
+                if let message {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(message.hasPrefix("Nie udało") ? Color.red : Color.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @MainActor
+    private func reset() async {
+        isResetting = true
+        defer { isResetting = false }
+        do {
+            try await s.resetPrivacyPermissions()
+            message = "Uprawnienia zostały zresetowane. MacZilla powinien poprosić o dostęp ponownie; jeśli nie, uruchom aplikację ponownie."
+            try? await Task.sleep(for: .seconds(1))
+            await app.activePanel.reload()
+            await app.otherPanel.reload()
+        } catch {
+            message = "Nie udało się zresetować uprawnień: \(error.localizedDescription)"
+        }
     }
 }
 

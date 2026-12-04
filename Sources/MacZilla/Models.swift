@@ -12,7 +12,8 @@ final class PanelModel {
     var path: String
     var items: [FileItem] = []
     var selection: Set<FileItem.ID> = []
-    var sortOrder: [KeyPathComparator<FileItem>] = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
+    var sortColumn: String = "name" { didSet { rebuildVisible() } }
+    var sortAscending: Bool = true { didSet { rebuildVisible() } }
     var showHidden = false { didSet { Task { await reload() } } }
     var error: String?
     var isLoading = false
@@ -62,12 +63,39 @@ final class PanelModel {
         }
     }
 
-    var visibleItems: [FileItem] {
+    private var visibleCache: [FileItem] = []
+    var revision = 0
+
+    private func rebuildVisible() {
         let filtered = showHidden ? items : items.filter { !$0.isHidden }
-        let sorted = filtered.sorted(using: sortOrder)
+        let sorted: [FileItem]
+        switch sortColumn {
+        case "size":
+            sorted = filtered.sorted { a, b in
+                let lhs = a.size ?? -1, rhs = b.size ?? -1
+                return sortAscending ? lhs < rhs : lhs > rhs
+            }
+        case "date":
+            sorted = filtered.sorted { a, b in
+                let lhs = a.modified ?? .distantPast, rhs = b.modified ?? .distantPast
+                return sortAscending ? lhs < rhs : lhs > rhs
+            }
+        case "permissions":
+            sorted = filtered.sorted { a, b in
+                let lhs = a.permissions ?? 0, rhs = b.permissions ?? 0
+                return sortAscending ? lhs < rhs : lhs > rhs
+            }
+        default:
+            sorted = filtered.sorted {
+                let cmp = $0.name.localizedStandardCompare($1.name)
+                return sortAscending ? cmp == .orderedAscending : cmp == .orderedDescending
+            }
+        }
         // Katalogi zawsze na górze
-        return sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
+        visibleCache = sorted.filter(\.isDirectory) + sorted.filter { !$0.isDirectory }
     }
+
+    var visibleItems: [FileItem] { visibleCache }
 
     /// Wirtualny wiersz „..” (katalog nadrzędny); nie należy do `items`, więc nie bierze udziału w operacjach na plikach.
     var parentItem: FileItem? {
@@ -80,25 +108,31 @@ final class PanelModel {
 
     func tableItem(id: FileItem.ID) -> FileItem? { tableItems.first { $0.id == id } }
 
-    var selectedItems: [FileItem] { items.filter { selection.contains($0.id) } }
+    var selectedItems: [FileItem] { visibleItems.filter { selection.contains($0.id) } }
+
+    private func setItems(_ newItems: [FileItem]) {
+        items = newItems
+        rebuildVisible()
+        revision &+= 1
+        selection = selection.filter { id in items.contains { $0.id == id } }
+    }
 
     func reload() async {
         isLoading = true
         defer { isLoading = false }
         let current = provider
         do {
-            items = try await current.list(path)
+            setItems(try await current.list(path))
             guard provider.id == current.id else { return }
             error = nil
             if current.id != "local" {
                 remoteConnectionStatus = .connected
                 connectionIssue = nil
             }
-            selection = selection.filter { id in items.contains { $0.id == id } }
             updateWatcher()
         } catch {
             guard provider.id == current.id else { return }
-            items = []
+            setItems([])
             self.error = error.localizedDescription
             if current.id != "local" {
                 do {
@@ -131,13 +165,12 @@ final class PanelModel {
             guard provider.id == current.id else { return }
             remoteConnectionStatus = .connected
             connectionIssue = nil
-            items = try await current.list(path)
+            setItems(try await current.list(path))
             error = nil
-            selection = selection.filter { id in items.contains { $0.id == id } }
         } catch {
             guard provider.id == current.id else { return }
-            items = []
-            error = error.localizedDescription
+            setItems([])
+            self.error = error.localizedDescription
             remoteConnectionStatus = .disconnected
             connectionIssue = error.localizedDescription
         }
@@ -231,6 +264,9 @@ final class PanelModel {
         let ids = Set(visibleItems.filter { QuickSearch.glob(pattern, matches: $0.name) }.map(\.id))
         selection = add ? selection.union(ids) : selection.subtracting(ids)
     }
+
+    func selectAll() { selection = Set(visibleItems.map(\.id)) }
+    func clearSelection() { selection = [] }
 }
 
 @MainActor @Observable
@@ -308,6 +344,19 @@ final class AppState {
         }
     }
 
+    func quickLook(in panel: PanelModel) {
+        guard let item = panel.selectedItems.first, !item.isDirectory else { return }
+        Task {
+            guard let url = await localCopy(of: item, in: panel, watch: false) else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
+            p.arguments = ["-p", url.path]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        }
+    }
+
     var activePanel: PanelModel { active == .left ? left : right }
     var otherPanel: PanelModel { active == .left ? right : left }
 
@@ -351,8 +400,86 @@ final class AppState {
     var queuePaused = false
     func refreshQueueState() async { queuePaused = await queue.isPaused }
 
-    func copySelected() async { await transfer(move: false) }
-    func moveSelected() async { await transfer(move: true) }
+    func copySelected() async { await copySelection(from: activePanel) }
+    func moveSelected() async { await moveSelection(from: activePanel) }
+
+    func copySelection(from panel: PanelModel) async {
+        await transferItems(items: panel.selectedItems, from: panel, to: otherPanel,
+                           targetDirectory: otherPanel.path, move: false)
+    }
+
+    func moveSelection(from panel: PanelModel) async {
+        await transferItems(items: panel.selectedItems, from: panel, to: otherPanel,
+                           targetDirectory: otherPanel.path, move: true)
+    }
+
+    /// Przeniesienie/zaznaczonych elementów (lub zrzutów z Findera) do wskazanego katalogu.
+    /// `source == nil` oznacza zwykły zrzut plików z Findera (źródłem jest lokalny dysk).
+    func transferItems(items: [FileItem], from source: PanelModel?, to destination: PanelModel,
+                       targetDirectory: String, move: Bool) async {
+        guard conflict == nil, !items.isEmpty else { return }
+        conflictApplyToAll = false
+        let src = source?.provider ?? LocalProvider()
+        let dst = destination.provider
+        let allowsOverwriteIfNewer = !move && src.id == "local" && dst.id != "local"
+        let destinationSnapshot: [String: FileItem]?
+        if allowsOverwriteIfNewer, let listed = try? await dst.list(targetDirectory) {
+            destinationSnapshot = Dictionary(listed.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        } else {
+            destinationSnapshot = nil
+        }
+        var allPolicy: ConflictPolicy?
+        for (index, item) in items.enumerated() {
+            // Przenoszenie katalogu do samego siebie lub do własnego podkatalogu jest niemożliwe.
+            if move, src.id == dst.id,
+               item.path == targetDirectory
+                   || (item.isDirectory && targetDirectory.hasPrefix(item.path.hasSuffix("/") ? item.path + "/" : item.path + "/")) {
+                continue
+            }
+            // Kopiowanie pliku do katalogu, w którym on już leży, nic nie daje.
+            if src.id == dst.id, targetDirectory == PathUtil.parent(item.path) { continue }
+
+            var policy = ConflictPolicy.fail
+            let destinationExists: Bool
+            if let destinationSnapshot {
+                destinationExists = destinationSnapshot[item.name] != nil
+            } else {
+                destinationExists = await Transfer.exists(dst, PathUtil.join(targetDirectory, item.name))
+            }
+            if destinationExists {
+                if let all = allPolicy {
+                    policy = all
+                } else {
+                    let remaining = items.count - index - 1
+                    switch await askConflict(name: item.name, remaining: remaining,
+                                             allowsOverwriteIfNewer: allowsOverwriteIfNewer) {
+                    case .cancel: return
+                    case .overwrite: policy = .overwrite
+                    case .overwriteIfNewer: policy = .overwriteIfNewer
+                    case .skip: policy = .skip
+                    case .keepBoth: policy = .rename
+                    }
+                    if remaining > 0, conflictApplyToAll { allPolicy = policy }
+                }
+            }
+            if policy == .skip { continue }
+            let chosen = policy
+            await queue.enqueue(
+                title: Loc.tr(move ? "Przenoszenie: %@" : "Kopiowanie: %@", item.name),
+                estimate: { await Transfer.totalSize(of: src, item.path) }
+            ) { progress in
+                // Po nieudanej próbie w celu może leżeć część pliku – kolejna próba nadpisuje ją.
+                let effective: ConflictPolicy = TransferContext.attempt > 0 &&
+                    (chosen == .fail || chosen == .overwriteIfNewer) ? .overwrite : chosen
+                if move {
+                    try await Transfer.move(from: src, item.path, to: dst, targetDirectory, policy: effective, progress: progress)
+                } else {
+                    try await Transfer.copy(from: src, item.path, to: dst, targetDirectory, policy: effective,
+                                            progress: progress, destinationSnapshot: destinationSnapshot)
+                }
+            }
+        }
+    }
 
     struct ConflictPrompt {
         let name: String
@@ -436,11 +563,13 @@ final class AppState {
 
     var conflictApplyToAll = false
 
-    func deleteSelected() async {
-        let panel = activePanel
+    func deleteSelected() async { await delete(activePanel.selectedItems, from: activePanel) }
+
+    func delete(_ items: [FileItem], from panel: PanelModel) async {
+        guard !items.isEmpty else { return }
         busy = true
         defer { busy = false }
-        for item in panel.selectedItems {
+        for item in items {
             if panel.provider.id == "local" {
                 do { try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil) }
                 catch { alert = error.localizedDescription; break }

@@ -69,7 +69,13 @@ public enum Transfer {
         var target = PathUtil.join(dstDir, item.name)
         if item.isDirectory {
             let existing = destinationItems?[item.name]
-            if policy == .rename, existing != nil {
+            let existsOnDisk: Bool
+            if destinationItems == nil {
+                existsOnDisk = await exists(dst, target)
+            } else {
+                existsOnDisk = false
+            }
+            if policy == .rename, (existing != nil || existsOnDisk) {
                 target = await uniquePath(dst, dir: dstDir, name: item.name)
             }
             var childItems: [String: FileItem]

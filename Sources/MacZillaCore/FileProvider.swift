@@ -4,7 +4,7 @@ public enum FileKind: String, Sendable, Codable {
     case file, directory, symlink, other
 }
 
-public struct FileItem: Identifiable, Hashable, Sendable {
+public struct FileItem: Identifiable, Hashable, Sendable, Codable {
     public var id: String { path }
     public let name: String
     public let path: String
