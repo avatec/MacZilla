@@ -60,4 +60,29 @@ import Testing
         try await Transfer.copy(from: p, root + "/src/d", to: p, root + "/dst", policy: .rename)
         #expect(text(root + "/dst/d 2/f.txt") == "x")
     }
+
+    @Test func localProviderOverwriteIsAtomicAndLeavesNoTempFiles() async throws {
+        let (p, root) = try setup()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let target = root + "/dst/a.txt"
+
+        let failingStream = AsyncThrowingStream<Data, Error> { cont in
+            cont.yield(Data("partial".utf8))
+            cont.finish(throwing: FileProviderError.io("zerwane połączenie"))
+        }
+        await #expect(throws: FileProviderError.self) {
+            try await p.write(target, from: failingStream, options: WriteOptions(overwrite: true))
+        }
+        #expect(text(target) == "old")
+
+        let okStream = AsyncThrowingStream<Data, Error> { cont in
+            cont.yield(Data("fresh content".utf8))
+            cont.finish()
+        }
+        try await p.write(target, from: okStream, options: WriteOptions(overwrite: true))
+        #expect(text(target) == "fresh content")
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: root + "/dst")
+        #expect(files == ["a.txt"])
+    }
 }

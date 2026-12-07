@@ -74,6 +74,42 @@ public struct LocalProvider: FileProvider {
         let fm = FileManager.default
         let exists = fm.fileExists(atPath: path)
         if exists && !options.overwrite && options.offset == 0 { throw FileProviderError.alreadyExists(path) }
+        if options.offset == 0 {
+            let destURL = URL(fileURLWithPath: path)
+            let parentURL = destURL.deletingLastPathComponent()
+            let tempURL = parentURL.appendingPathComponent(".maczilla-tmp-\(UUID().uuidString)")
+            guard fm.createFile(atPath: tempURL.path, contents: nil) else {
+                throw FileProviderError.io("Nie można utworzyć \(path)")
+            }
+            var moved = false
+            defer { if !moved { try? fm.removeItem(at: tempURL) } }
+            do {
+                let handle = try FileHandle(forWritingTo: tempURL)
+                do {
+                    for try await chunk in data { try handle.write(contentsOf: chunk) }
+                    try handle.close()
+                } catch {
+                    try? handle.close()
+                    throw error
+                }
+                if fm.fileExists(atPath: path) {
+                    _ = try fm.replaceItemAt(destURL, withItemAt: tempURL)
+                } else {
+                    if (try? fm.attributesOfItem(atPath: path)) != nil {
+                        try fm.removeItem(at: destURL)
+                    }
+                    try fm.moveItem(at: tempURL, to: destURL)
+                }
+                moved = true
+            } catch let error as FileProviderError {
+                throw error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw mapError(error, path)
+            }
+            return
+        }
         if !exists {
             guard fm.createFile(atPath: path, contents: nil) else {
                 throw FileProviderError.io("Nie można utworzyć \(path)")
@@ -81,7 +117,7 @@ public struct LocalProvider: FileProvider {
         }
         let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
         defer { try? handle.close() }
-        if options.offset == 0 { try handle.truncate(atOffset: 0) } else { try handle.seek(toOffset: UInt64(options.offset)) }
+        try handle.seek(toOffset: UInt64(options.offset))
         for try await chunk in data { try handle.write(contentsOf: chunk) }
     }
 

@@ -17,6 +17,30 @@ struct ContentView: View {
                 PanelView(panel: app.right, side: .right, focus: $focus)
                     .frame(minWidth: 320)
             }
+            if let syncWarning = app.syncWarning {
+                Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(syncWarning)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button {
+                        app.syncWarning = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Zamknij")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(.bar)
+            }
             Divider()
             if !app.jobs.isEmpty {
                 TransfersView()
@@ -53,6 +77,32 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if app.busy { ProgressView().padding(8).background(.regularMaterial, in: Capsule()).padding(.bottom, 44) }
         }
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Toggle(isOn: Binding(
+                    get: { app.isSyncBrowsingEnabled },
+                    set: { app.setSyncBrowsing($0) }
+                )) {
+                    Image(systemName: app.isSyncBrowsingEnabled
+                          ? "arrow.left.arrow.right.circle.fill"
+                          : "arrow.left.arrow.right.circle")
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(app.syncWarning != nil
+                                         ? Color.orange
+                                         : (app.isSyncBrowsingEnabled ? Color.accentColor : Color.secondary))
+                }
+                .toggleStyle(.button)
+                .help(syncHelpText)
+                .accessibilityLabel("Synchroniczne przeglądanie katalogów")
+            }
+        }
+    }
+
+    private var syncHelpText: String {
+        if let warning = app.syncWarning { return warning }
+        return app.isSyncBrowsingEnabled
+            ? Loc.tr("Wyłącz synchroniczne przeglądanie katalogów")
+            : Loc.tr("Włącz synchroniczne przeglądanie katalogów")
     }
 }
 

@@ -23,6 +23,8 @@ final class PanelModel {
     private var forwardStack: [String] = []
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var watchedPath: String?
+    @ObservationIgnored var onDidNavigate: ((String) async -> Void)?
+    @ObservationIgnored var onDidChangeProvider: (() -> Void)?
 
     private func updateWatcher() {
         guard provider.id == "local" else { watcher = nil; watchedPath = nil; return }
@@ -188,6 +190,41 @@ final class PanelModel {
             let msg = error
             await reload()
             error = msg
+            return
+        }
+        if error == nil {
+            await onDidNavigate?(path)
+        }
+    }
+
+    /// Przechodzi do `targetPath` tylko wtedy, gdy katalog daje się odczytać; w razie braku pozostawia obecny stan bez błędu.
+    func navigateIfAccessible(to targetPath: String) async -> Bool {
+        if SyncBrowsingAnchor.normalize(path) == SyncBrowsingAnchor.normalize(targetPath) {
+            return true
+        }
+        isLoading = true
+        defer { isLoading = false }
+        let current = provider
+        do {
+            let newItems = try await current.list(targetPath)
+            guard provider.id == current.id else { return false }
+            let old = path
+            if targetPath != old {
+                backStack.append(old)
+                forwardStack.removeAll()
+            }
+            path = targetPath
+            selection = []
+            setItems(newItems)
+            error = nil
+            if current.id != "local" {
+                remoteConnectionStatus = .connected
+                connectionIssue = nil
+            }
+            updateWatcher()
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -202,6 +239,7 @@ final class PanelModel {
         try await newProvider.connect()
         let old = provider
         provider = newProvider
+        onDidChangeProvider?()
         remoteConnectionStatus = newProvider.id == "local" ? nil : .connected
         connectionIssue = nil
         backStack.removeAll(); forwardStack.removeAll()
@@ -216,6 +254,7 @@ final class PanelModel {
         let old = provider
         guard old.id != "local" else { return }
         provider = LocalProvider()
+        onDidChangeProvider?()
         remoteConnectionStatus = nil
         connectionIssue = nil
         backStack.removeAll(); forwardStack.removeAll()
@@ -278,8 +317,62 @@ final class AppState {
     var busy = false
     var showNewFile = false
     var showNewFolder = false
+    private(set) var syncAnchor: SyncBrowsingAnchor?
+    var syncWarning: String?
+    @ObservationIgnored private var isSyncingNavigation = false
     let siteStore = SiteStore()
     let keychain = KeychainStore()
+
+    var isSyncBrowsingEnabled: Bool { syncAnchor != nil }
+
+    init() {
+        left.onDidNavigate = { [weak self] newPath in
+            await self?.handleSyncedNavigation(from: .left, to: newPath)
+        }
+        right.onDidNavigate = { [weak self] newPath in
+            await self?.handleSyncedNavigation(from: .right, to: newPath)
+        }
+        left.onDidChangeProvider = { [weak self] in
+            self?.setSyncBrowsing(false)
+        }
+        right.onDidChangeProvider = { [weak self] in
+            self?.setSyncBrowsing(false)
+        }
+    }
+
+    func setSyncBrowsing(_ enabled: Bool) {
+        if enabled {
+            syncAnchor = SyncBrowsingAnchor(leftRoot: left.path, rightRoot: right.path)
+            syncWarning = nil
+        } else {
+            syncAnchor = nil
+            syncWarning = nil
+        }
+    }
+
+    func toggleSyncBrowsing() {
+        setSyncBrowsing(!isSyncBrowsingEnabled)
+    }
+
+    private func handleSyncedNavigation(from side: PanelSide, to newPath: String) async {
+        guard let anchor = syncAnchor, !isSyncingNavigation else { return }
+        isSyncingNavigation = true
+        defer { isSyncingNavigation = false }
+
+        let other = side == .left ? right : left
+        let syncSide: SyncSide = side == .left ? .left : .right
+        guard let mapped = anchor.map(newPath, from: syncSide) else {
+            syncWarning = Loc.tr("Katalog poza zakresem synchronicznego przeglądania")
+            return
+        }
+        let navigated = await other.navigateIfAccessible(to: mapped.targetPath)
+        if navigated {
+            syncAnchor = mapped.updatedAnchor
+            syncWarning = nil
+        } else {
+            syncWarning = Loc.tr("Brak katalogu w drugim panelu: %@", mapped.targetPath)
+        }
+    }
 
     let settings = AppSettings.shared
 
@@ -305,15 +398,13 @@ final class AppState {
         else { await edit(item, in: panel) }
     }
 
-    /// Pobiera plik zdalny do cache (z paskiem zajętości) i zwraca ścieżkę lokalną.
+    /// Zawsze pobiera aktualny stan pliku zdalnego z serwera do cache (nadpisując lokalną kopię sesji) i zwraca ścieżkę lokalną.
     private func localCopy(of item: FileItem, in panel: PanelModel, watch: Bool) async -> URL? {
         if panel.provider.id == "local" { return URL(fileURLWithPath: item.path) }
-        if let s = await remoteEditor.existingSession(provider: panel.provider, path: item.path) { return s.localURL }
         busy = true
         defer { busy = false }
         do {
-            let session = try await remoteEditor.download(panel.provider, item.path)
-            if watch { await remoteEditor.watch(session) }
+            let session = try await remoteEditor.downloadOrRefresh(panel.provider, item.path, watch: watch)
             return session.localURL
         } catch {
             alert = error.localizedDescription
@@ -332,21 +423,16 @@ final class AppState {
     }
 
     func quickLook() {
-        guard let item = activePanel.selectedItems.first, !item.isDirectory else { return }
-        let panel = activePanel
-        Task {
-            guard let url = await localCopy(of: item, in: panel, watch: false) else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-            p.arguments = ["-p", url.path]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try? p.run()
-        }
+        quickLook(in: activePanel)
     }
 
     func quickLook(in panel: PanelModel) {
         guard let item = panel.selectedItems.first, !item.isDirectory else { return }
+        quickLook(item, in: panel)
+    }
+
+    func quickLook(_ item: FileItem, in panel: PanelModel) {
+        guard !item.isDirectory else { return }
         Task {
             guard let url = await localCopy(of: item, in: panel, watch: false) else { return }
             let p = Process()
@@ -391,8 +477,9 @@ final class AppState {
                 if case .failed(let msg) = job.state { alert = "\(job.title): \(msg)" }
             }
             if newlyFinished {
-                await left.reload()
-                await right.reload()
+                async let l: () = left.reload()
+                async let r: () = right.reload()
+                _ = await (l, r)
                 if active == 0, settings.notifications { Notifier.transfersFinished(snap) }
             }
         }
@@ -405,13 +492,15 @@ final class AppState {
     func moveSelected() async { await moveSelection(from: activePanel) }
 
     func copySelection(from panel: PanelModel) async {
-        await transferItems(items: panel.selectedItems, from: panel, to: otherPanel,
-                           targetDirectory: otherPanel.path, move: false)
+        let target = panel === left ? right : left
+        await transferItems(items: panel.selectedItems, from: panel, to: target,
+                           targetDirectory: target.path, move: false)
     }
 
     func moveSelection(from panel: PanelModel) async {
-        await transferItems(items: panel.selectedItems, from: panel, to: otherPanel,
-                           targetDirectory: otherPanel.path, move: true)
+        let target = panel === left ? right : left
+        await transferItems(items: panel.selectedItems, from: panel, to: target,
+                           targetDirectory: target.path, move: true)
     }
 
     /// Przeniesienie/zaznaczonych elementów (lub zrzutów z Findera) do wskazanego katalogu.

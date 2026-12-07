@@ -493,7 +493,11 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     @objc private func quickLookAction() {
-        app.quickLook(in: panel)
+        if let item = contextItem, !item.isDirectory {
+            app.quickLook(item, in: panel)
+        } else {
+            app.quickLook(in: panel)
+        }
     }
 
     @objc private func renameAction() {
@@ -633,8 +637,10 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         if let payloads {
             let first = payloads[0]
             let samePanel = first.sourceSide == (side == .left ? 0 : 1)
+            let sourcePanel = first.sourceSide == 0 ? app.left : app.right
+            let sameProvider = samePanel || sourcePanel.provider.id == panel.provider.id
             if samePanel, target == first.sourcePath { return [] }
-            if payloads.contains(where: { payload in
+            if sameProvider, payloads.contains(where: { payload in
                 let prefix = payload.item.path.hasSuffix("/") ? payload.item.path : payload.item.path + "/"
                 return payload.item.path == target || target.hasPrefix(prefix)
             }) {

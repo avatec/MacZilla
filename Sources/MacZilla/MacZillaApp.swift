@@ -50,6 +50,12 @@ struct MacZillaApp: App {
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Katalog nadrzędny") { Task { await state.activePanel.goUp() } }
                     .keyboardShortcut(.upArrow, modifiers: .command)
+                Divider()
+                Toggle("Synchroniczne przeglądanie katalogów", isOn: Binding(
+                    get: { state.isSyncBrowsingEnabled },
+                    set: { state.setSyncBrowsing($0) }
+                ))
+                .keyboardShortcut("s", modifiers: [.command, .option])
             }
         }
         Settings {

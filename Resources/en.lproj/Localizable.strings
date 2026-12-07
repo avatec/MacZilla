@@ -201,3 +201,8 @@
 "Równoległe transfery" = "Concurrent transfers";
 "Limit prędkości" = "Speed limit";
 "0 oznacza brak limitu. Limit dotyczy wszystkich transferów łącznie." = "0 means no limit. The limit applies to all transfers combined.";
+"Synchroniczne przeglądanie katalogów" = "Synchronized Directory Browsing";
+"Włącz synchroniczne przeglądanie katalogów" = "Enable synchronized directory browsing";
+"Wyłącz synchroniczne przeglądanie katalogów" = "Disable synchronized directory browsing";
+"Katalog poza zakresem synchronicznego przeglądania" = "Folder is outside synchronized browsing scope";
+"Brak katalogu w drugim panelu: %@" = "Matching folder does not exist in the other panel: %@";
