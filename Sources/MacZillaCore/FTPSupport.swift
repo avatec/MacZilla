@@ -37,38 +37,31 @@ final class TCPSocket {
 
     func close() {
         if let ctx = ssl {
-            SSLClose(ctx)
+            tls.close(ctx)
             ssl = nil
         }
         if fd >= 0 { Darwin.close(fd); fd = -1 }
     }
 
     private var ssl: SSLContext?
+    private let tls: any SecureTransportAPI = LegacySecureTransport()
 
     /// Przełącza istniejące połączenie na TLS (SecureTransport, działa na blokującym gnieździe).
     /// `peerID` pozwala wznowić sesję TLS na kanale danych (wymagane przez część serwerów).
     func startTLS(host: String, peerID: String, allowInvalidCertificate: Bool) throws {
         guard ssl == nil, buffer.isEmpty else { throw FileProviderError.io("Nieprawidłowy stan TLS") }
-        guard let ctx = SSLCreateContext(nil, .clientSide, .streamType) else { throw FileProviderError.io("TLS: brak kontekstu") }
-        SSLSetIOFuncs(ctx, { conn, data, len in
-            Unmanaged<TCPSocket>.fromOpaque(conn).takeUnretainedValue().sslRead(data, len)
-        }, { conn, data, len in
-            Unmanaged<TCPSocket>.fromOpaque(conn).takeUnretainedValue().sslWrite(data, len)
-        })
-        SSLSetConnection(ctx, Unmanaged.passUnretained(self).toOpaque())
-        SSLSetPeerID(ctx, peerID, peerID.utf8.count)
-        if allowInvalidCertificate {
-            SSLSetSessionOption(ctx, .breakOnServerAuth, true)
-        } else {
-            SSLSetPeerDomainName(ctx, host, host.utf8.count)
-        }
-        var status = SSLHandshake(ctx)
-        while status == errSSLPeerAuthCompleted { status = SSLHandshake(ctx) }
-        guard status == noErr else {
-            SSLClose(ctx)
-            let msg = SecCopyErrorMessageString(status, nil) as String? ?? "kod \(status)"
-            throw FileProviderError.io("Błąd TLS: \(msg)")
-        }
+        let ctx = try tls.start(
+            connection: Unmanaged.passUnretained(self).toOpaque(),
+            host: host,
+            peerID: peerID,
+            allowInvalidCertificate: allowInvalidCertificate,
+            read: { conn, data, len in
+                Unmanaged<TCPSocket>.fromOpaque(conn).takeUnretainedValue().sslRead(data, len)
+            },
+            write: { conn, data, len in
+                Unmanaged<TCPSocket>.fromOpaque(conn).takeUnretainedValue().sslWrite(data, len)
+            }
+        )
         ssl = ctx
     }
 
@@ -111,7 +104,7 @@ final class TCPSocket {
     private func rawRead(_ buf: UnsafeMutableRawPointer, _ n: Int) -> Int {
         guard let ctx = ssl else { return Darwin.recv(fd, buf, n, 0) }
         var processed = 0
-        let status = SSLRead(ctx, buf, n, &processed)
+        let status = tls.read(ctx, buf, n, &processed)
         switch status {
         case noErr: return processed
         case errSSLWouldBlock: return processed > 0 ? processed : -1
@@ -127,7 +120,7 @@ final class TCPSocket {
                 let n: Int
                 if let ctx = ssl {
                     var processed = 0
-                    let st = SSLWrite(ctx, raw.baseAddress! + sent, data.count - sent, &processed)
+                    let st = tls.write(ctx, raw.baseAddress! + sent, data.count - sent, &processed)
                     n = (st == noErr || st == errSSLWouldBlock) ? processed : -1
                 } else {
                     n = Darwin.send(fd, raw.baseAddress! + sent, data.count - sent, 0)
@@ -243,5 +236,68 @@ enum FTPParser {
         let inner = text[text.index(after: open)..<close]
         let fields = inner.split(separator: "|", omittingEmptySubsequences: false)
         return fields.compactMap { Int($0) }.last
+    }
+}
+
+/// Izolacja wywołań SecureTransport: `Network.framework` nie obsługuje przełączenia istniejącego
+/// połączenia TCP na TLS w locie (FTPS `AUTH TLS`) ani klucza wznawiania sesji (`peerID`) na kanale danych.
+private protocol SecureTransportAPI: Sendable {
+    func start(
+        connection: UnsafeRawPointer,
+        host: String,
+        peerID: String,
+        allowInvalidCertificate: Bool,
+        read: @escaping SSLReadFunc,
+        write: @escaping SSLWriteFunc
+    ) throws -> SSLContext
+    func read(_ ctx: SSLContext, _ data: UnsafeMutableRawPointer, _ length: Int, _ processed: UnsafeMutablePointer<Int>) -> OSStatus
+    func write(_ ctx: SSLContext, _ data: UnsafeRawPointer, _ length: Int, _ processed: UnsafeMutablePointer<Int>) -> OSStatus
+    func close(_ ctx: SSLContext)
+}
+
+private struct LegacySecureTransport: SecureTransportAPI {
+    @available(*, deprecated)
+    func start(
+        connection: UnsafeRawPointer,
+        host: String,
+        peerID: String,
+        allowInvalidCertificate: Bool,
+        read: @escaping SSLReadFunc,
+        write: @escaping SSLWriteFunc
+    ) throws -> SSLContext {
+        guard let ctx = SSLCreateContext(nil, .clientSide, .streamType) else {
+            throw FileProviderError.io("TLS: brak kontekstu")
+        }
+        SSLSetIOFuncs(ctx, read, write)
+        SSLSetConnection(ctx, connection)
+        SSLSetPeerID(ctx, peerID, peerID.utf8.count)
+        if allowInvalidCertificate {
+            SSLSetSessionOption(ctx, .breakOnServerAuth, true)
+        } else {
+            SSLSetPeerDomainName(ctx, host, host.utf8.count)
+        }
+        var status = SSLHandshake(ctx)
+        while status == errSSLPeerAuthCompleted { status = SSLHandshake(ctx) }
+        guard status == noErr else {
+            SSLClose(ctx)
+            let msg = SecCopyErrorMessageString(status, nil) as String? ?? "kod \(status)"
+            throw FileProviderError.io("Błąd TLS: \(msg)")
+        }
+        return ctx
+    }
+
+    @available(*, deprecated)
+    func read(_ ctx: SSLContext, _ data: UnsafeMutableRawPointer, _ length: Int, _ processed: UnsafeMutablePointer<Int>) -> OSStatus {
+        SSLRead(ctx, data, length, processed)
+    }
+
+    @available(*, deprecated)
+    func write(_ ctx: SSLContext, _ data: UnsafeRawPointer, _ length: Int, _ processed: UnsafeMutablePointer<Int>) -> OSStatus {
+        SSLWrite(ctx, data, length, processed)
+    }
+
+    @available(*, deprecated)
+    func close(_ ctx: SSLContext) {
+        SSLClose(ctx)
     }
 }

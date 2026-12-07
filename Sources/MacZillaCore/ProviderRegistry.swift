@@ -45,7 +45,7 @@ public final class ProviderRegistry: @unchecked Sendable {
                                                 authMode: s.authMode.flatMap(SFTPAuthMode.init(rawValue:)) ?? .auto))
             },
             ProviderPlugin(id: .webdav, defaultPort: 443, hostHint: "host albo https://host/sciezka") { s, pw in
-                try WebDAVProvider(config: try WebDAVConfig(site: s, password: pw))
+                WebDAVProvider(config: try WebDAVConfig(site: s, password: pw))
             },
         ]
     }
