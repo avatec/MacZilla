@@ -206,3 +206,5 @@
 "Wyłącz synchroniczne przeglądanie katalogów" = "Disable synchronized directory browsing";
 "Katalog poza zakresem synchronicznego przeglądania" = "Folder is outside synchronized browsing scope";
 "Brak katalogu w drugim panelu: %@" = "Matching folder does not exist in the other panel: %@";
+"Połącz z serwerem (Menedżer serwerów)" = "Connect to server (Server Manager)";
+"Ukryj ukryte pliki" = "Hide Hidden Files";

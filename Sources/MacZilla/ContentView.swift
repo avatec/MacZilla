@@ -74,11 +74,35 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { app.conflict != nil }, set: { _ in })) {
             ConflictSheet()
         }
+        .sheet(isPresented: $app.showSiteManager) {
+            SiteManagerSheet(panel: app.siteManagerPanel ?? app.activePanel)
+        }
         .overlay(alignment: .bottom) {
             if app.busy { ProgressView().padding(8).background(.regularMaterial, in: Capsule()).padding(.bottom, 44) }
         }
         .toolbar {
-            ToolbarItem(placement: .automatic) {
+            ToolbarItemGroup(placement: .automatic) {
+                Button {
+                    InstantTooltipController.shared.hideAll()
+                    app.openSiteManager()
+                } label: {
+                    Image(systemName: "server.rack")
+                        .foregroundStyle(app.activePanel.provider.id != "local" ? Color.accentColor : Color.secondary)
+                }
+                .instantTooltip(Loc.tr("Połącz z serwerem (Menedżer serwerów)"))
+                .accessibilityLabel("Menedżer serwerów")
+
+                Toggle(isOn: Binding(
+                    get: { app.showHidden },
+                    set: { app.setShowHidden($0) }
+                )) {
+                    Image(systemName: app.showHidden ? "eye.fill" : "eye")
+                        .foregroundStyle(app.showHidden ? Color.accentColor : Color.secondary)
+                }
+                .toggleStyle(.button)
+                .instantTooltip(app.showHidden ? Loc.tr("Ukryj ukryte pliki") : Loc.tr("Pokaż ukryte pliki"))
+                .accessibilityLabel("Pokaż ukryte pliki")
+
                 Toggle(isOn: Binding(
                     get: { app.isSyncBrowsingEnabled },
                     set: { app.setSyncBrowsing($0) }
@@ -92,7 +116,7 @@ struct ContentView: View {
                                          : (app.isSyncBrowsingEnabled ? Color.accentColor : Color.secondary))
                 }
                 .toggleStyle(.button)
-                .help(syncHelpText)
+                .instantTooltip(syncHelpText)
                 .accessibilityLabel("Synchroniczne przeglądanie katalogów")
             }
         }

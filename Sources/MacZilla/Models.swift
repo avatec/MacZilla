@@ -317,6 +317,8 @@ final class AppState {
     var busy = false
     var showNewFile = false
     var showNewFolder = false
+    var showSiteManager = false
+    var siteManagerPanel: PanelModel?
     private(set) var syncAnchor: SyncBrowsingAnchor?
     var syncWarning: String?
     @ObservationIgnored private var isSyncingNavigation = false
@@ -324,6 +326,18 @@ final class AppState {
     let keychain = KeychainStore()
 
     var isSyncBrowsingEnabled: Bool { syncAnchor != nil }
+
+    var showHidden: Bool { left.showHidden || right.showHidden }
+
+    func setShowHidden(_ show: Bool) {
+        left.showHidden = show
+        right.showHidden = show
+    }
+
+    func openSiteManager(for panel: PanelModel? = nil) {
+        siteManagerPanel = panel ?? activePanel
+        showSiteManager = true
+    }
 
     init() {
         left.onDidNavigate = { [weak self] newPath in

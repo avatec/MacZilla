@@ -19,7 +19,6 @@ struct PanelView: View {
             statusBar
         }
         .background(.background)
-        .sheet(isPresented: $showConnect) { SiteManagerSheet(panel: panel) }
         .sheet(isPresented: Binding(get: { permissionTargets != nil }, set: { if !$0 { permissionTargets = nil } })) {
             if let targets = permissionTargets {
                 PermissionEditorSheet(items: targets, panel: panel)
@@ -42,18 +41,9 @@ struct PanelView: View {
             PathField(panel: panel)
             Button { Task { await panel.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                 .help("Odśwież / połącz ponownie")
-            HStack(spacing: 2) {
-                Button { showConnect = true } label: { Image(systemName: "server.rack") }
-                    .help("Menedżer serwerów")
-                Button { Task { await panel.useLocal() } } label: { Image(systemName: "laptopcomputer") }
-                    .disabled(panel.provider.id == "local")
-                    .help("Ten Mac")
-            }
-            .buttonStyle(.borderless)
-            .fixedSize()
-            Toggle(isOn: $panel.showHidden) { Image(systemName: "eye") }
-                .toggleStyle(.button)
-                .help("Pokaż ukryte pliki")
+            Button { Task { await panel.useLocal() } } label: { Image(systemName: "laptopcomputer") }
+                .disabled(panel.provider.id == "local")
+                .help("Ten Mac")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 8)
@@ -103,7 +93,6 @@ struct PanelView: View {
     @State private var renameTarget: FileItem?
     @State private var renameText = ""
     @State private var permissionTargets: [FileItem]?
-    @State private var showConnect = false
     @State private var showPattern = false
     @State private var patternAdd = true
     @State private var patternText = "*"

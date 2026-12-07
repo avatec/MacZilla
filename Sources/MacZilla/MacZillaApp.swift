@@ -51,6 +51,13 @@ struct MacZillaApp: App {
                 Button("Katalog nadrzędny") { Task { await state.activePanel.goUp() } }
                     .keyboardShortcut(.upArrow, modifiers: .command)
                 Divider()
+                Button("Menedżer serwerów…") { state.openSiteManager() }
+                    .keyboardShortcut("k", modifiers: .command)
+                Toggle("Pokaż ukryte pliki", isOn: Binding(
+                    get: { state.showHidden },
+                    set: { state.setShowHidden($0) }
+                ))
+                .keyboardShortcut(".", modifiers: [.command, .shift])
                 Toggle("Synchroniczne przeglądanie katalogów", isOn: Binding(
                     get: { state.isSyncBrowsingEnabled },
                     set: { state.setSyncBrowsing($0) }
